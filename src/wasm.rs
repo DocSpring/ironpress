@@ -32,9 +32,9 @@ fn install_panic_hook() {
     });
 }
 
-/// Where the panic happened, and its message when it's a literal (`panic!("...")`, `expect("...")`). A formatted
-/// message (`panic!("{x}")`, `unwrap()` on an error) is left out: it can hold the document's text, which the host may
-/// send to its error tracker.
+/// Where the panic happened, and its message when it's a literal (`panic!("...")`, `unwrap()` on `None`). A formatted
+/// message (`panic!("{x}")`, `unwrap()` or `expect("...")` on an error, an index out of bounds) is left out: it can hold
+/// the document's text, which the host may send to its error tracker.
 fn panic_report(location: Option<(&str, u32, u32)>, payload: &(dyn Any + Send)) -> String {
     let at = location.map_or_else(
         || "an unknown location".to_owned(),
