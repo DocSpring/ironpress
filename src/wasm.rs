@@ -1,8 +1,58 @@
 //! JavaScript-facing WebAssembly API.
 
+use std::any::Any;
+use std::cell::RefCell;
+use std::sync::Once;
+
 use wasm_bindgen::prelude::*;
 
 use crate::{FontPack, FontPackKind, HtmlConverter, Margin, PageSize};
+
+thread_local! {
+    static LAST_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+static PANIC_HOOK: Once = Once::new();
+
+/// Keeps each panic's report for `lastPanic`. WebAssembly has nowhere to print a panic, and a panic ends in the same
+/// `unreachable` trap as running out of memory, so without it the host can't tell them apart.
+fn install_panic_hook() {
+    PANIC_HOOK.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let location = info
+                .location()
+                .map(|location| (location.file(), location.line(), location.column()));
+            let report = panic_report(location, info.payload());
+            LAST_PANIC.with(|last| {
+                if let Ok(mut last) = last.try_borrow_mut() {
+                    *last = Some(report);
+                }
+            });
+        }));
+    });
+}
+
+/// Where the panic happened, and its message when it's a literal (`panic!("...")`, `expect("...")`). A formatted
+/// message (`panic!("{x}")`, `unwrap()` on an error) is left out: it can hold the document's text, which the host may
+/// send to its error tracker.
+fn panic_report(location: Option<(&str, u32, u32)>, payload: &(dyn Any + Send)) -> String {
+    let at = location.map_or_else(
+        || "an unknown location".to_owned(),
+        |(file, line, column)| format!("{file}:{line}:{column}"),
+    );
+    match payload.downcast_ref::<&'static str>() {
+        Some(message) => format!("panicked at {at}: {message}"),
+        None => format!("panicked at {at} (formatted message left out)"),
+    }
+}
+
+/// The report of the last panic in this module, or `undefined` if nothing has panicked: where it happened, and its
+/// message when it's a literal. A panic stops the module, so call it after a conversion throws a
+/// `WebAssembly.RuntimeError`. `undefined` then means it wasn't a panic: most likely the module ran out of memory.
+#[wasm_bindgen(js_name = lastPanic)]
+pub fn last_panic() -> Option<String> {
+    LAST_PANIC.with(|last| last.borrow().clone())
+}
 
 /// Reusable WebAssembly converter for browser and Node.js hosts.
 #[wasm_bindgen(js_name = HtmlConverter)]
@@ -28,6 +78,7 @@ impl WasmHtmlConverter {
     /// Create a converter with the safe defaults from the Rust API.
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
+        install_panic_hook();
         Self {
             converter: HtmlConverter::new(),
         }
@@ -220,4 +271,39 @@ pub fn html_to_pdf_custom(
             margin_left,
         ));
     WasmHtmlConverter::pdf_bytes(converter.convert(html))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::panic_report;
+
+    #[test]
+    fn a_literal_message_is_kept_with_its_location() {
+        let payload: Box<dyn std::any::Any + Send> = Box::new("index past the end");
+        assert_eq!(
+            panic_report(Some(("src/layout/table.rs", 12, 5)), payload.as_ref()),
+            "panicked at src/layout/table.rs:12:5: index past the end"
+        );
+    }
+
+    #[test]
+    fn a_formatted_message_is_left_out() {
+        let payload: Box<dyn std::any::Any + Send> =
+            Box::new(format!("no text drawn for {}", "Jane Doe"));
+        let report = panic_report(Some(("src/lib.rs", 1, 2)), payload.as_ref());
+        assert_eq!(
+            report,
+            "panicked at src/lib.rs:1:2 (formatted message left out)"
+        );
+        assert!(!report.contains("Jane"));
+    }
+
+    #[test]
+    fn a_panic_without_a_location_says_so() {
+        let payload: Box<dyn std::any::Any + Send> = Box::new("boom");
+        assert_eq!(
+            panic_report(None, payload.as_ref()),
+            "panicked at an unknown location: boom"
+        );
+    }
 }

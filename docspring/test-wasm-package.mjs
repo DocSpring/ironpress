@@ -5,9 +5,10 @@
 //   later call trapped too.
 // - The sanitizer's own limit (500) still applies whatever maxNestingDepth says.
 // - It ships THIRD_PARTY_NOTICES (docspring/notices/build.sh).
+// - lastPanic is undefined while nothing has panicked, errors included (a clean error isn't a panic).
 import { readFile } from 'node:fs/promises';
 
-import init, { HtmlConverter } from '../pkg/ironpress.js';
+import init, { HtmlConverter, lastPanic } from '../pkg/ironpress.js';
 
 await init({ module_or_path: await readFile(new URL('../pkg/ironpress_bg.wasm', import.meta.url)) });
 
@@ -40,10 +41,12 @@ if (!(render(nested(flex, 110), 110) instanceof Uint8Array)) {
 expectError(nested('<div>', 501), 1000, 'nesting depth');
 render(nested('<div>', 10));
 
+if (lastPanic() !== undefined) throw new Error(`lastPanic says something panicked: ${lastPanic()}`);
+
 const manifest = JSON.parse(await readFile(new URL('../pkg/package.json', import.meta.url), 'utf8'));
 if (!manifest.files.includes('THIRD_PARTY_NOTICES')) throw new Error('THIRD_PARTY_NOTICES is not in the package');
 const notices = await readFile(new URL('../pkg/THIRD_PARTY_NOTICES', import.meta.url), 'utf8');
 if (notices !== (await readFile(new URL('../THIRD_PARTY_NOTICES', import.meta.url), 'utf8'))) {
   throw new Error("pkg/THIRD_PARTY_NOTICES isn't the repository's");
 }
-console.log('WebAssembly package: nesting, stack and notices OK');
+console.log('WebAssembly package: nesting, stack, lastPanic and notices OK');
